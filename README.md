@@ -1,2 +1,168 @@
-# api-contract-replay
-Deterministic API contract replay and reliability testing harness with reproducible reports.
+# API Contract Replay
+
+An offline, deterministic contract-testing harness that exposes regressions in
+HTTP response shapes, retry policy and latency budgets without relying on a live
+API or flaky network. The fixtures in this repository are entirely synthetic.
+
+## Why
+
+Service integrations often fail in less obvious ways than a bad status code:
+a stock count becomes a string, a timeout triggers duplicate writes, or repeated
+recoverable errors exhaust a latency budget. Replaying these cases makes the
+expected behavior explicit and gives CI a reproducible regression signal.
+
+## Features
+
+- Script HTTP statuses, timeout and connection errors with simulated timing.
+- Retry the configured transient statuses (429, 500, 502, 503, 504) or transport
+  errors, bounded by a per-scenario attempt cap.
+- Prevent automatic retries of POST or PATCH unless a nonblank idempotency key
+  is supplied; retain the same logical request for each attempt.
+- Assert status or transport error, number of attempts, total elapsed budget,
+  case-insensitive response header names, exact typed JSON body equality, and
+  nested response schemas.
+- Classify terminal responses, blocked unsafe retries, exhausted attempts and
+  insufficient response scripts.
+- Write deterministic JSON reports suitable for CI ingestion; nonzero exit codes
+  indicate failed expectations or invalid fixtures.
+- No runtime third-party dependencies, external services or secrets required.
+
+## Architecture
+
+```text
+JSON scenario fixture
+  -> strict parser / schema definition validation
+  -> logical request + scripted response sequence
+  -> bounded retry policy (method / idempotency key / transient result)
+  -> terminal outcome + attempt trace
+  -> contract assertions
+  -> console output + optional JSON report + process exit code
+```
+
+The simulator consumes each mock response at most once in order. A scenario
+never shares state or consumes responses from another scenario. The engine
+returns ordinary JSON-safe dictionaries and is usable as a library, while the
+CLI handles file input/output and exit status.
+
+## Quick start
+
+Requires Python 3.10 or newer. From the repository root:
+
+```bash
+python -m api_contract_replay examples/suite.json --json report.json
+python -m unittest discover -s tests -v
+```
+
+Optional editable install (requires setuptools):
+
+```bash
+python -m pip install -e .
+api-contract-replay examples/suite.json
+```
+
+Expected demo output:
+
+```text
+PASS read recovers from 503 | 2 attempt(s), 60ms | terminal_response
+PASS keyed order retries after timeout | 2 attempt(s), 120ms | terminal_response
+PASS unkeyed order never blindly retries | 1 attempt(s), 100ms | unsafe_retry_blocked
+PASS permanent client error is terminal | 1 attempt(s), 12ms | terminal_response
+PASS rate limit exhaustion remains visible | 2 attempt(s), 18ms | attempt_limit
+5/5 passed; 3 retries
+```
+
+To see a purposeful regression:
+
+```bash
+python -m api_contract_replay examples/regression.json
+```
+
+This reports `$.stock: expected integer` and exits with code 1.
+
+## Fixture format
+
+A suite is a JSON object with integer `version: 1` and a nonempty
+`scenarios` list. Each scenario must have a unique name, request, script and
+expectations.
+
+```json
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "name": "GET recovers",
+      "request": {"method": "GET", "path": "/sample"},
+      "max_attempts": 2,
+      "script": [
+        {"status": 503, "elapsed_ms": 10},
+        {"status": 200, "elapsed_ms": 20, "body": {"value": 3}}
+      ],
+      "expect": {
+        "status": 200,
+        "attempts": 2,
+        "max_elapsed_ms": 40,
+        "schema": {
+          "type": "object",
+          "required": ["value"],
+          "properties": {"value": {"type": "integer"}},
+          "additionalProperties": false
+        }
+      }
+    }
+  ]
+}
+```
+
+| Field | Behavior |
+| --- | --- |
+| `request.method` | GET, HEAD, OPTIONS, PUT, DELETE, POST or PATCH |
+| `request.path` | Relative API path beginning with a single slash |
+| `request.headers` | Optional string-to-string map; key names ignore case |
+| `max_attempts` | 1–10, defaults to 1 |
+| `script` | Nonempty mock response/transport-error records |
+| `script[].status` | Integer 100–599; mutually exclusive with error |
+| `script[].error` | `timeout` or `connection`; mutually exclusive with status |
+| `script[].elapsed_ms` | Nonnegative integer simulated duration, defaults to 0 |
+| `script[].headers/body` | Optional HTTP response headers and any JSON body |
+| `expect.status/error` | Exactly one required |
+| `expect.attempts` | Optional exact attempt count |
+| `expect.max_elapsed_ms` | Optional inclusive elapsed-time budget |
+| `expect.headers` | Optional exact expected values; header names case-insensitive |
+| `expect.body_equals` | Optional exact JSON value (bool/int and int/float are distinct) |
+| `expect.schema` | Optional strict schema subset described below |
+
+Schema keywords supported: `type`, `required`, `properties`, `items`,
+`additionalProperties`. Types: object, array, string, integer, number,
+boolean and null. The subset is intentionally not a complete JSON Schema
+implementation; unsupported keywords are rejected instead of silently ignored.
+
+## Report and exit codes
+
+The report stores version, scenario totals, pass/fail count and total retries.
+Each scenario reports method/path, elapsed time, attempts, retries, stopping
+reason, trace and human-readable failure list. Raw header values, idempotency
+keys and response bodies are not copied into the report.
+
+- **0**: all contracts passed
+- **1**: at least one contract failed
+- **2**: input validation, file read or report write error
+
+CI runs both normal and regression fixtures and unit tests on Python 3.10 and
+3.12.
+
+## Limitations and next steps
+
+This is a mock replay harness, **not a live HTTP load tester**. It intentionally
+opens no sockets, adds no real sleep/backoff, and does not establish actual
+server-side idempotency. An idempotency key is only an explicit fixture-level
+signal that a caller intends the operation to be replay-safe; an actual service
+must document and implement that guarantee. PUT/DELETE retry behavior assumes
+their usual idempotent semantics. Retry-After, jitter, circuit breaking,
+authentication, streaming, and full JSON Schema/OpenAPI support are not modeled.
+Timing is deterministic and simulated, not measured service latency.
+Keep fixture names, paths, and schema field names synthetic: these appear in
+reports. The CLI supports local trusted fixtures, not untrusted uploads or
+unbounded resource consumption.
+
+This portfolio demonstration was built with AI assistance. It does not claim
+production deployment, customer usage, or independently verified performance.

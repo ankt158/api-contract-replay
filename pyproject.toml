@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "api-contract-replay"
+version = "0.1.0"
+description = "Deterministic API contract and retry testing with scripted HTTP responses"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+api-contract-replay = "api_contract_replay.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["api_contract_replay*"]

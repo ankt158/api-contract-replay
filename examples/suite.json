@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "scenarios": [
+    {
+      "name": "read recovers from 503",
+      "request": {"method": "GET", "path": "/inventory/sku-001"},
+      "max_attempts": 3,
+      "script": [
+        {"status": 503, "elapsed_ms": 25},
+        {"status": 200, "elapsed_ms": 35, "headers": {"Content-Type": "application/json"}, "body": {"sku": "sku-001", "stock": 7}}
+      ],
+      "expect": {"status": 200, "attempts": 2, "max_elapsed_ms": 100, "headers": {"content-type": "application/json"}, "schema": {"type": "object", "required": ["sku", "stock"], "additionalProperties": false, "properties": {"sku": {"type": "string"}, "stock": {"type": "integer"}}}}
+    },
+    {
+      "name": "keyed order retries after timeout",
+      "request": {"method": "POST", "path": "/orders", "headers": {"Idempotency-Key": "synthetic-order-001"}},
+      "max_attempts": 2,
+      "script": [
+        {"error": "timeout", "elapsed_ms": 100},
+        {"status": 201, "elapsed_ms": 20, "body": {"id": "example-001"}}
+      ],
+      "expect": {"status": 201, "attempts": 2, "body_equals": {"id": "example-001"}}
+    },
+    {
+      "name": "unkeyed order never blindly retries",
+      "request": {"method": "POST", "path": "/orders"},
+      "max_attempts": 3,
+      "script": [
+        {"error": "timeout", "elapsed_ms": 100},
+        {"status": 201, "elapsed_ms": 5, "body": {"id": "should-not-be-consumed"}}
+      ],
+      "expect": {"error": "timeout", "attempts": 1}
+    },
+    {
+      "name": "permanent client error is terminal",
+      "request": {"method": "GET", "path": "/inventory/missing"},
+      "max_attempts": 3,
+      "script": [{"status": 404, "elapsed_ms": 12, "body": {"error": "not found"}}],
+      "expect": {"status": 404, "attempts": 1, "schema": {"type": "object", "required": ["error"], "properties": {"error": {"type": "string"}}}}
+    },
+    {
+      "name": "rate limit exhaustion remains visible",
+      "request": {"method": "GET", "path": "/inventory"},
+      "max_attempts": 2,
+      "script": [{"status": 429, "elapsed_ms": 8}, {"status": 429, "elapsed_ms": 10}],
+      "expect": {"status": 429, "attempts": 2, "max_elapsed_ms": 25}
+    }
+  ]
+}
