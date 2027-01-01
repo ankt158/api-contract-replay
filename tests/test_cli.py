@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from api_contract_replay.cli import main
 
@@ -38,6 +39,25 @@ class CliTests(unittest.TestCase):
                 rc, _, err = self.invoke([str(file)])
                 self.assertEqual(rc, 2)
                 self.assertIn("Input/report error", err)
+
+    def test_overflow_number_and_overdeep_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "suite.json"
+            for value in ('1e9999', '[' * 90 + '0' + ']' * 90):
+                file.write_text('{"version":1,"scenarios":[{"name":"unsafe","request":{"method":"GET","path":"/"},'
+                                '"expect":{"status":200},"script":[{"status":200,"body":' + value + '}]}]}')
+                rc, _, err = self.invoke([str(file)])
+                self.assertEqual(rc, 2)
+                self.assertIn("Input/report error", err)
+
+    def test_input_byte_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "suite.json"
+            file.write_text(" " * 25 + "{}")
+            with patch("api_contract_replay.cli.MAX_FIXTURE_BYTES", 20):
+                rc, _, err = self.invoke([str(file)])
+            self.assertEqual(rc, 2)
+            self.assertIn("suite exceeds 20 bytes", err)
 
     def test_reject_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:

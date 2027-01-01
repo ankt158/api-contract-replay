@@ -192,8 +192,11 @@ their usual idempotent semantics. HTTP-date Retry-After, jitter, circuit breakin
 authentication, streaming, and full JSON Schema/OpenAPI support are not modeled.
 Timing is deterministic and simulated, not measured service latency.
 Keep fixture names, paths, and schema field names synthetic: these appear in
-reports. The CLI supports local trusted fixtures, not untrusted uploads or
-unbounded resource consumption.
+reports. The CLI supports local trusted fixtures, not untrusted uploads. It rejects
+duplicate JSON object keys, NaN/infinities (including overflowing exponents)
+and input files above 10 MiB. Both the CLI and library reject non-JSON values,
+nested structures deeper than 80 levels and suites over 100,000 JSON values.
+These are input safeguards, not a full resource or hostile-upload sandbox.
 
 This portfolio demonstration was built with AI assistance. It does not claim
 production deployment, customer usage, or independently verified performance.

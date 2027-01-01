@@ -240,6 +240,25 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(FixtureError):
             run(scenario(script=[{"status": 200, "elapsed_ms": True}]))
 
+    def test_direct_library_rejects_non_json_values(self):
+        for value in (float("nan"), float("inf"), float("-inf"), {1: "one"}, (1, 2), object()):
+            with self.subTest(kind=type(value)), self.assertRaises(FixtureError):
+                run(scenario(script=[{"status": 200, "body": value}]))
+
+    def test_direct_library_rejects_deep_or_cyclic_fixtures(self):
+        deep = []
+        for _ in range(90):
+            deep = [deep]
+        cyclic = []
+        cyclic.append(cyclic)
+        for value in (deep, cyclic):
+            with self.assertRaisesRegex(FixtureError, "nesting depth"):
+                run(scenario(script=[{"status": 200, "body": value}]))
+
+    def test_direct_library_rejects_wide_fixture(self):
+        with self.assertRaisesRegex(FixtureError, "JSON values"):
+            run(scenario(script=[{"status": 200, "body": [0] * 100_001}]))
+
     def test_duplicate_names_rejected(self):
         with self.assertRaises(FixtureError):
             run_suite({"version": 1, "scenarios": [scenario(), scenario()]})

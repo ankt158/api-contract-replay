@@ -14,6 +14,8 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 METHODS = SAFE_METHODS | {"POST", "PATCH"}
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MS = 600_000
+MAX_JSON_DEPTH = 80
+MAX_JSON_VALUES = 100_000
 STOP_REASONS = frozenset({"terminal_response", "attempt_limit", "unsafe_retry_blocked", "script_exhausted"})
 
 
@@ -28,6 +30,32 @@ def _require(condition: bool, message: str) -> None:
 
 def _integer(value: Any) -> bool:
     return type(value) is int
+
+
+def _validate_json_tree(root: Any) -> None:
+    """Share strict JSON/depth checks between direct library and CLI callers."""
+    # Iterators keep the work stack proportional to depth, not array width.
+    stack = [(iter((root,)), 0)]
+    visited = 0
+    while stack:
+        siblings, depth = stack[-1]
+        try:
+            value = next(siblings)
+        except StopIteration:
+            stack.pop()
+            continue
+        visited += 1
+        _require(visited <= MAX_JSON_VALUES, f"suite exceeds {MAX_JSON_VALUES} JSON values")
+        _require(depth <= MAX_JSON_DEPTH, f"suite exceeds JSON nesting depth {MAX_JSON_DEPTH}")
+        kind = type(value)
+        if kind is dict:
+            _require(all(type(key) is str for key in value), "JSON object keys must be strings")
+            stack.append((iter(value.values()), depth + 1))
+        elif kind is list:
+            stack.append((iter(value), depth + 1))
+        else:
+            _require(value is None or kind in (str, bool, int) or (kind is float and isfinite(value)),
+                     "suite contains a non-JSON or non-finite value")
 
 
 def _headers(value: Any, location: str) -> dict[str, str]:
@@ -202,6 +230,7 @@ def _validate_expect(expect: Any, name: str) -> dict[str, Any]:
 
 
 def parse_suite(suite: Any) -> list[Scenario]:
+    _validate_json_tree(suite)
     _require(isinstance(suite, dict) and set(suite) <= {"version", "scenarios"},
              "suite must be an object with version and scenarios")
     _require(type(suite.get("version")) is int and suite["version"] == 1,
