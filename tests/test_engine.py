@@ -40,6 +40,48 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["elapsed_ms"], 27)
         self.assertEqual(result["stop_reason"], "terminal_response")
 
+    def test_backoff_exponential_and_capped(self):
+        r = run(scenario(max_attempts=4, retry_backoff={"base_delay_ms": 20, "max_delay_ms": 50},
+                         script=[{"status": 503, "elapsed_ms": 10}] * 3 + [{"status": 200, "elapsed_ms": 5}],
+                         expect={"status": 200, "attempts": 4, "max_elapsed_ms": 145}))
+        self.assertTrue(r["passed"])
+        self.assertEqual([x["retry_delay_ms"] for x in r["trace"]], [0, 20, 40, 50])
+        self.assertEqual(r["elapsed_ms"], 145)
+
+    def test_retry_after_capped_and_included_in_budget(self):
+        r = run(scenario(max_attempts=3, retry_backoff={"respect_retry_after": True, "max_delay_ms": 800},
+                         script=[{"status": 429, "headers": {"Retry-After": "5"}},
+                                 {"status": 503, "headers": {"Retry-After": "0"}},
+                                 {"status": 200}],
+                         expect={"status": 200, "max_elapsed_ms": 799}))
+        self.assertFalse(r["passed"])
+        self.assertEqual([x["retry_delay_ms"] for x in r["trace"]], [0, 800, 0])
+
+    def test_retry_after_ignores_invalid_or_unrelated_hints(self):
+        for first in [
+            {"status": 503, "headers": {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}},
+            {"status": 500, "headers": {"Retry-After": "3"}},
+            {"status": 429, "headers": {"Retry-After": "-1"}},
+        ]:
+            with self.subTest(first=first):
+                r = run(scenario(max_attempts=2, retry_backoff={"respect_retry_after": True, "base_delay_ms": 10},
+                                 script=[first, {"status": 200}]))
+                self.assertEqual(r["elapsed_ms"], 10)
+
+    def test_no_delay_for_unsafe_or_final_attempt(self):
+        for kwargs in [{"request": {"method": "POST", "path": "/"}}, {"max_attempts": 1}]:
+            item = scenario(max_attempts=2, retry_backoff={"base_delay_ms": 50},
+                            script=[{"status": 503, "elapsed_ms": 3}, {"status": 200}],
+                            expect={"status": 503})
+            item.update(kwargs)
+            self.assertEqual(run(item)["elapsed_ms"], 3)
+
+    def test_invalid_backoff_rejected(self):
+        for config in [[], {"base_delay_ms": True}, {"base_delay_ms": 3, "max_delay_ms": 2},
+                       {"max_delay_ms": 600_001}, {"respect_retry_after": "yes"}, {"jitter": True}]:
+            with self.subTest(config=config), self.assertRaises(FixtureError):
+                run(scenario(retry_backoff=config))
+
     def test_unkeyed_post_does_not_retry(self):
         result = run(scenario(request={"method": "POST", "path": "/test"},
                               script=[{"status": 503}, {"status": 201}],

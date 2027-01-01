@@ -16,6 +16,8 @@ expected behavior explicit and gives CI a reproducible regression signal.
 - Script HTTP statuses, timeout and connection errors with simulated timing.
 - Retry the configured transient statuses (429, 500, 502, 503, 504) or transport
   errors, bounded by a per-scenario attempt cap.
+- Optional capped exponential retry delays and Retry-After delta-seconds,
+  accounted in simulated latency budgets (no real sleeping).
 - Prevent automatic retries of POST or PATCH unless a nonblank idempotency key
   is supplied; retain the same logical request for each attempt.
 - Assert status or transport error, number of attempts, total elapsed budget,
@@ -119,6 +121,7 @@ expectations.
 | `request.path` | Relative API path beginning with a single slash |
 | `request.headers` | Optional string-to-string map; key names ignore case |
 | `max_attempts` | 1–10, defaults to 1 |
+| `retry_backoff` | Optional policy: `base_delay_ms` (default 0), `max_delay_ms` (default 600000), `respect_retry_after` (default false) |
 | `script` | Nonempty mock response/transport-error records |
 | `script[].status` | Integer 100–599; mutually exclusive with error |
 | `script[].error` | `timeout` or `connection`; mutually exclusive with status |
@@ -130,6 +133,13 @@ expectations.
 | `expect.headers` | Optional exact expected values; header names case-insensitive |
 | `expect.body_equals` | Optional exact JSON value (bool/int and int/float are distinct) |
 | `expect.schema` | Optional strict schema subset described below |
+
+When enabled, the retry wait is min(base × 2^retry_index, cap), where the
+first retry has index 0. For a 429 or 503, a valid non-negative decimal
+Retry-After delta-seconds may raise this wait up to the cap; other hints,
+including HTTP-date, are ignored. The first attempt has no wait. Each actual
+attempt reports its preceding `retry_delay_ms` and total elapsed time includes
+those waits; no wait is charged for an unattempted retry.
 
 Schema keywords supported: `type`, `required`, `properties`, `items`,
 `additionalProperties`. Types: object, array, string, integer, number,
@@ -153,11 +163,11 @@ CI runs both normal and regression fixtures and unit tests on Python 3.10 and
 ## Limitations and next steps
 
 This is a mock replay harness, **not a live HTTP load tester**. It intentionally
-opens no sockets, adds no real sleep/backoff, and does not establish actual
+opens no sockets, adds no real sleep, and does not establish actual
 server-side idempotency. An idempotency key is only an explicit fixture-level
 signal that a caller intends the operation to be replay-safe; an actual service
 must document and implement that guarantee. PUT/DELETE retry behavior assumes
-their usual idempotent semantics. Retry-After, jitter, circuit breaking,
+their usual idempotent semantics. HTTP-date Retry-After, jitter, circuit breaking,
 authentication, streaming, and full JSON Schema/OpenAPI support are not modeled.
 Timing is deterministic and simulated, not measured service latency.
 Keep fixture names, paths, and schema field names synthetic: these appear in
