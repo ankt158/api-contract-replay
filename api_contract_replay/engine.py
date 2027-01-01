@@ -13,6 +13,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 METHODS = SAFE_METHODS | {"POST", "PATCH"}
 MAX_ATTEMPTS = 10
 MAX_BACKOFF_MS = 600_000
+STOP_REASONS = frozenset({"terminal_response", "attempt_limit", "unsafe_retry_blocked", "script_exhausted"})
 
 
 class FixtureError(ValueError):
@@ -125,9 +126,26 @@ def _schema_check(schema: Any, path: str = "schema") -> None:
         _schema_check(schema["items"], f"{path}.items")
 
 
+def _validate_trace_expect(raw: Any, name: str) -> None:
+    _require(isinstance(raw, list) and 1 <= len(raw) <= MAX_ATTEMPTS,
+             f"{name}: attempt_trace must contain 1–10 records")
+    for index, record in enumerate(raw, 1):
+        loc = f"{name}: attempt_trace[{index}]"
+        _require(isinstance(record, dict) and set(record) <= {"status", "error", "max_elapsed_ms", "retry_delay_ms"},
+                 f"{loc}: invalid assertion")
+        _require(("status" in record) != ("error" in record), f"{loc}: assert exactly one status or error")
+        if "status" in record:
+            _require(_integer(record["status"]) and 100 <= record["status"] <= 599, f"{loc}: invalid status")
+        else:
+            _require(record["error"] in ("timeout", "connection"), f"{loc}: unsupported transport error")
+        for key in ("max_elapsed_ms", "retry_delay_ms"):
+            if key in record:
+                _require(_integer(record[key]) and record[key] >= 0, f"{loc}: invalid {key}")
+
+
 def _validate_expect(expect: Any, name: str) -> dict[str, Any]:
     _require(isinstance(expect, dict) and bool(expect), f"{name}: expect must be a non-empty object")
-    allowed = {"status", "error", "attempts", "max_elapsed_ms", "headers", "schema", "body_equals"}
+    allowed = {"status", "error", "attempts", "max_elapsed_ms", "headers", "schema", "body_equals", "stop_reason", "attempt_trace"}
     _require(not set(expect) - allowed, f"{name}: unsupported assertion")
     _require(("status" in expect) != ("error" in expect),
              f"{name}: assert exactly one of status or error")
@@ -142,6 +160,13 @@ def _validate_expect(expect: Any, name: str) -> dict[str, Any]:
         if key in expect:
             _require(_integer(expect[key]) and expect[key] >= (1 if key == "attempts" else 0),
                      f"{name}: invalid {key}")
+    if "stop_reason" in expect:
+        _require(isinstance(expect["stop_reason"], str) and expect["stop_reason"] in STOP_REASONS,
+                 f"{name}: invalid stop_reason")
+    if "attempt_trace" in expect:
+        _validate_trace_expect(expect["attempt_trace"], name)
+        if "attempts" in expect:
+            _require(expect["attempts"] == len(expect["attempt_trace"]), f"{name}: attempts conflicts with attempt_trace length")
     if "headers" in expect:
         _headers(expect["headers"], name)
     if "schema" in expect:
@@ -262,6 +287,24 @@ def _check_contract(step: Step, attempts: int, elapsed_ms: int, expect: dict) ->
     return failures
 
 
+def _check_retry_contract(trace: list[dict], reason: str, expect: dict) -> list[str]:
+    failures = []
+    if "stop_reason" in expect and reason != expect["stop_reason"]:
+        failures.append(f"stop_reason: expected {expect['stop_reason']}, got {reason}")
+    if "attempt_trace" not in expect:
+        return failures
+    expected_trace = expect["attempt_trace"]
+    if len(trace) != len(expected_trace):
+        failures.append(f"attempt_trace: expected {len(expected_trace)} records, got {len(trace)}")
+    for i, (actual, desired) in enumerate(zip(trace, expected_trace), 1):
+        for key in ("status", "error", "retry_delay_ms"):
+            if key in desired and desired[key] != actual[key]:
+                failures.append(f"attempt_trace[{i}].{key}: expected {desired[key]}, got {actual[key]}")
+        if "max_elapsed_ms" in desired and actual["elapsed_ms"] > desired["max_elapsed_ms"]:
+            failures.append(f"attempt_trace[{i}].elapsed_ms: budget {desired['max_elapsed_ms']}, got {actual['elapsed_ms']}")
+    return failures
+
+
 def run_scenario(scenario: Scenario) -> dict[str, Any]:
     """Replay one scenario, retrying only when permitted by policy."""
     request = scenario.request  # Same frozen logical request reused on each attempt.
@@ -294,6 +337,7 @@ def run_scenario(scenario: Scenario) -> dict[str, Any]:
             pending_delay = _retry_delay(latest, scenario.retry_backoff, i)
     assert latest is not None
     failures.extend(_check_contract(latest, len(trace), elapsed, scenario.expect))
+    failures.extend(_check_retry_contract(trace, stop_reason, scenario.expect))
     return {"name": scenario.name, "method": request.method, "path": request.path,
             "passed": not failures, "attempts": len(trace), "retries": len(trace) - 1,
             "elapsed_ms": elapsed, "stop_reason": stop_reason, "trace": trace, "failures": failures}

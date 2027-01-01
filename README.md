@@ -23,6 +23,9 @@ expected behavior explicit and gives CI a reproducible regression signal.
 - Assert status or transport error, number of attempts, total elapsed budget,
   case-insensitive response header names, exact typed JSON body equality, and
   nested response schemas.
+- Assert every attempted status/error, per-attempt latency and scheduled wait,
+  plus the exact retry stop reason so successful final statuses cannot hide
+  changed intermediate behavior.
 - Classify terminal responses, blocked unsafe retries, exhausted attempts and
   insufficient response scripts.
 - Write deterministic JSON reports suitable for CI ingestion; nonzero exit codes
@@ -129,6 +132,8 @@ expectations.
 | `script[].headers/body` | Optional HTTP response headers and any JSON body |
 | `expect.status/error` | Exactly one required |
 | `expect.attempts` | Optional exact attempt count |
+| `expect.stop_reason` | Optional exact terminal reason (see reports) |
+| `expect.attempt_trace` | Optional list of 1–10 exact per-attempt outcome assertions; each requires status or error, with optional max_elapsed_ms and retry_delay_ms |
 | `expect.max_elapsed_ms` | Optional inclusive elapsed-time budget |
 | `expect.headers` | Optional exact expected values; header names case-insensitive |
 | `expect.body_equals` | Optional exact JSON value (bool/int and int/float are distinct) |
@@ -140,6 +145,13 @@ Retry-After delta-seconds may raise this wait up to the cap; other hints,
 including HTTP-date, are ignored. The first attempt has no wait. Each actual
 attempt reports its preceding `retry_delay_ms` and total elapsed time includes
 those waits; no wait is charged for an unattempted retry.
+
+An `attempt_trace` assertion expects an exact record count; its optional
+`max_elapsed_ms` covers only the script duration for that attempt, while
+`retry_delay_ms` checks the preceding wait exactly. For example,
+`[{"status": 503, "retry_delay_ms": 0}, {"status": 200, "retry_delay_ms": 50}]`
+protects the retry sequence as well as the final response. The overall
+`max_elapsed_ms` assertion still includes all waits.
 
 Schema keywords supported: `type`, `required`, `properties`, `items`,
 `additionalProperties`. Types: object, array, string, integer, number,

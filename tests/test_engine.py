@@ -122,6 +122,39 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(result["passed"])
         self.assertEqual(result["stop_reason"], "script_exhausted")
 
+    def test_trace_assertion_catches_changed_intermediate_outcome(self):
+        r = run(scenario(max_attempts=2, script=[{"error": "connection", "elapsed_ms": 8}, {"status": 200}],
+                         expect={"status": 200, "attempt_trace": [{"error": "timeout"}, {"status": 200}]}))
+        self.assertFalse(r["passed"])
+        self.assertEqual(r["failures"], ["attempt_trace[1].error: expected timeout, got connection"])
+
+    def test_trace_assertions_waits_latency_and_reason(self):
+        item = scenario(max_attempts=2, retry_backoff={"base_delay_ms": 10},
+                        script=[{"status": 503, "elapsed_ms": 3}, {"status": 200, "elapsed_ms": 4}],
+                        expect={"status": 200, "stop_reason": "terminal_response", "attempt_trace":
+                                [{"status": 503, "max_elapsed_ms": 3, "retry_delay_ms": 0},
+                                 {"status": 200, "max_elapsed_ms": 4, "retry_delay_ms": 10}]})
+        self.assertTrue(run(item)["passed"])
+        item["expect"]["attempt_trace"][1]["max_elapsed_ms"] = 3
+        item["expect"]["attempt_trace"][1]["retry_delay_ms"] = 9
+        item["expect"]["stop_reason"] = "attempt_limit"
+        self.assertEqual(len(run(item)["failures"]), 3)
+
+    def test_trace_length_and_stop_reason(self):
+        r = run(scenario(expect={"status": 200, "stop_reason": "unsafe_retry_blocked",
+                                 "attempt_trace": [{"status": 200}, {"status": 200}]}))
+        self.assertIn("attempt_trace: expected 2 records, got 1", r["failures"])
+        self.assertIn("stop_reason: expected unsafe_retry_blocked, got terminal_response", r["failures"])
+
+    def test_bad_trace_expectations(self):
+        for config in [{"stop_reason": []}, {"stop_reason": "other"}, {"attempt_trace": []},
+                       {"attempt_trace": [{}]}, {"attempt_trace": [{"status": 200, "error": "timeout"}]},
+                       {"attempt_trace": [{"status": True}]}, {"attempt_trace": [{"error": "other"}]},
+                       {"attempt_trace": [{"status": 200, "retry_delay_ms": -1}]},
+                       {"attempts": 2, "attempt_trace": [{"status": 200}]}]:
+            with self.subTest(config=config), self.assertRaises(FixtureError):
+                run(scenario(expect={"status": 200, **config}))
+
     def test_case_insensitive_header_names(self):
         result = run(scenario(script=[{"status": 200, "headers": {"Content-Type": "application/json"}}],
                               expect={"status": 200, "headers": {"CONTENT-TYPE": "application/json"}}))
