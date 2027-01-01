@@ -28,7 +28,7 @@ expected behavior explicit and gives CI a reproducible regression signal.
   changed intermediate behavior.
 - Classify terminal responses, blocked unsafe retries, exhausted attempts and
   insufficient response scripts.
-- Write deterministic JSON reports suitable for CI ingestion; nonzero exit codes
+- Write deterministic JSON reports atomically for CI ingestion; nonzero exit codes
   indicate failed expectations or invalid fixtures.
 - No runtime third-party dependencies, external services or secrets required.
 
@@ -75,6 +75,15 @@ PASS permanent client error is terminal | 1 attempt(s), 12ms | terminal_response
 PASS rate limit exhaustion remains visible | 2 attempt(s), 18ms | attempt_limit
 5/5 passed; 3 retries
 ```
+
+To exercise the new retry policy, attempt assertions and bounded schema together:
+
+```bash
+python -m api_contract_replay examples/retry_policy.json --json report.json
+```
+
+The synthetic inventory read recovers after two retries; its 775 ms simulated
+elapsed time contains 700 ms of capped waits and passes an 800 ms budget.
 
 To see a purposeful regression:
 
@@ -172,7 +181,12 @@ constraint, not the private response or enum values.
 The report stores version, scenario totals, pass/fail count and total retries.
 Each scenario reports method/path, elapsed time, attempts, retries, stopping
 reason, trace and human-readable failure list. Raw header values, idempotency
-keys and response bodies are not copied into the report.
+keys and response bodies are not copied into the report. The CLI writes
+reports using a temporary sibling and an atomic replace, so a failed write
+does not truncate an existing report. It rejects report destinations that
+alias the source (including hardlinks) and symbolic-link destinations.
+This protects normal local use; it does not guarantee safety under concurrent
+adversarial filesystem modifications.
 
 - **0**: all contracts passed
 - **1**: at least one contract failed
