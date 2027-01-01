@@ -172,6 +172,46 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(result["failures"], ["$.extra: unexpected field", "$.items[0].id: expected integer",
                                                "$.items[1].id: required field missing"])
 
+    def test_schema_bounds_and_enum_nested(self):
+        schema = {"type": "object", "properties": {
+            "stock": {"type": "integer", "minimum": 0, "maximum": 99},
+            "state": {"type": "string", "enum": ["ready", "pending"], "minLength": 3},
+            "tags": {"type": "array", "minItems": 1, "maxItems": 2,
+                     "items": {"type": "string", "maxLength": 3}},
+        }}
+        valid = {"stock": 99, "state": "ready", "tags": ["a", "xyz"]}
+        item = scenario(script=[{"status": 200, "body": valid}], expect={"status": 200, "schema": schema})
+        self.assertTrue(run(item)["passed"])
+        item["script"][0]["body"] = {"stock": -1, "state": "x", "tags": ["long", "a", "b"]}
+        self.assertEqual(run(item)["failures"], [
+            "$.stock: below minimum", "$.state: not in enum", "$.state: below minLength",
+            "$.tags: above maxItems", "$.tags[0]: above maxLength"])
+
+    def test_enum_is_exact_and_type_sensitive(self):
+        r = run(scenario(script=[{"status": 200, "body": 1.0}],
+                         expect={"status": 200, "schema": {"type": "number", "enum": [1]}}))
+        self.assertEqual(r["failures"], ["$: not in enum"])
+
+    def test_invalid_value_constraints_rejected(self):
+        for schema in [{"type": "string", "minimum": 1},
+                       {"type": "integer", "minimum": True}, {"type": "number", "maximum": float("inf")},
+                       {"type": "integer", "minimum": 3, "maximum": 2},
+                       {"type": "array", "minItems": -1}, {"type": "array", "maxItems": 1.5},
+                       {"type": "string", "minLength": 2, "maxLength": 1},
+                       {"type": "number", "enum": []}, {"type": "integer", "enum": [1, 1]}]:
+            with self.subTest(schema=schema), self.assertRaises(FixtureError):
+                run(scenario(expect={"status": 200, "schema": schema}))
+
+    def test_inclusive_boundary_checks(self):
+        cases = [({"type": "number", "minimum": 1.5, "maximum": 1.5}, 1.5),
+                 ({"type": "string", "minLength": 1, "maxLength": 1}, "é"),
+                 ({"type": "array", "minItems": 0, "maxItems": 0}, [])]
+        for schema, body in cases:
+            with self.subTest(schema=schema):
+                r = run(scenario(script=[{"status": 200, "body": body}],
+                                 expect={"status": 200, "schema": schema}))
+                self.assertTrue(r["passed"])
+
     def test_body_equals_is_type_sensitive(self):
         result = run(scenario(script=[{"status": 200, "body": {"x": True}}],
                               expect={"status": 200, "body_equals": {"x": 1}}))
@@ -190,7 +230,7 @@ class EngineTests(unittest.TestCase):
 
     def test_validation_rejects_unknown_schema_keyword(self):
         with self.assertRaises(FixtureError):
-            run(scenario(expect={"status": 200, "schema": {"type": "integer", "minimum": 0}}))
+            run(scenario(expect={"status": 200, "schema": {"type": "integer", "exclusiveMinimum": 0}}))
 
     def test_validation_rejects_boolean_numeric_fields(self):
         with self.assertRaises(FixtureError):

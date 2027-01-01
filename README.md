@@ -22,7 +22,7 @@ expected behavior explicit and gives CI a reproducible regression signal.
   is supplied; retain the same logical request for each attempt.
 - Assert status or transport error, number of attempts, total elapsed budget,
   case-insensitive response header names, exact typed JSON body equality, and
-  nested response schemas.
+  nested response schemas with value boundaries and exact enums.
 - Assert every attempted status/error, per-attempt latency and scheduled wait,
   plus the exact retry stop reason so successful final statuses cannot hide
   changed intermediate behavior.
@@ -154,9 +154,18 @@ protects the retry sequence as well as the final response. The overall
 `max_elapsed_ms` assertion still includes all waits.
 
 Schema keywords supported: `type`, `required`, `properties`, `items`,
-`additionalProperties`. Types: object, array, string, integer, number,
+`additionalProperties`, `minimum`, `maximum`, `minLength`, `maxLength`,
+`minItems`, `maxItems` and `enum`. Types: object, array, string, integer, number,
 boolean and null. The subset is intentionally not a complete JSON Schema
 implementation; unsupported keywords are rejected instead of silently ignored.
+
+Value constraints are inclusive. Numeric bounds apply to integer/number
+schemas and exclude booleans and non-finite floats. String length uses Unicode
+code points; array length uses item count. Enum matches exact typed JSON
+values (e.g. 1 and 1.0 are distinct), consistent with `body_equals`.
+Malformed bounds and duplicate enum entries fail fixture validation; a response
+that violates a valid constraint fails the contract. Reports name the violated
+constraint, not the private response or enum values.
 
 ## Report and exit codes
 

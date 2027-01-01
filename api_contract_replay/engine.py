@@ -6,6 +6,7 @@ synthetic scenarios; each scenario owns a response script and request.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
@@ -99,9 +100,34 @@ def _retry_delay(step: Step, policy: RetryBackoff, retry_index: int) -> int:
     return delay
 
 
+def _finite_number(value: Any) -> bool:
+    return type(value) is int or (type(value) is float and isfinite(value))
+
+
+def _validate_bounds(schema: dict, kind: str, path: str) -> None:
+    pairs = (
+        ("minimum", "maximum", ("integer", "number"), _finite_number),
+        ("minLength", "maxLength", ("string",), lambda v: _integer(v) and v >= 0),
+        ("minItems", "maxItems", ("array",), lambda v: _integer(v) and v >= 0),
+    )
+    for lower, upper, kinds, validator in pairs:
+        for key in (lower, upper):
+            if key in schema:
+                _require(kind in kinds, f"{path}: {key} not valid for {kind}")
+                _require(validator(schema[key]), f"{path}: invalid {key}")
+        if lower in schema and upper in schema:
+            _require(schema[lower] <= schema[upper], f"{path}: {lower} exceeds {upper}")
+    if "enum" in schema:
+        values = schema["enum"]
+        _require(isinstance(values, list) and bool(values), f"{path}: enum must be a non-empty array")
+        for i, value in enumerate(values):
+            _require(not any(_json_equal(value, other) for other in values[:i]), f"{path}: duplicate enum value")
+
+
 def _schema_check(schema: Any, path: str = "schema") -> None:
     _require(isinstance(schema, dict), f"{path}: expected an object")
-    allowed = {"type", "required", "properties", "items", "additionalProperties"}
+    allowed = {"type", "required", "properties", "items", "additionalProperties",
+               "minimum", "maximum", "minLength", "maxLength", "minItems", "maxItems", "enum"}
     _require(not set(schema) - allowed, f"{path}: unsupported schema keyword")
     kind = schema.get("type")
     _require(kind in ("object", "array", "string", "integer", "number", "boolean", "null"),
@@ -109,6 +135,7 @@ def _schema_check(schema: Any, path: str = "schema") -> None:
     _require(kind == "object" or not (set(schema) & {"required", "properties", "additionalProperties"}),
              f"{path}: object keywords require object type")
     _require(kind == "array" or "items" not in schema, f"{path}: items requires array type")
+    _validate_bounds(schema, kind, path)
     if kind == "object":
         props = schema.get("properties", {})
         req = schema.get("required", [])
@@ -228,7 +255,7 @@ def _matches_type(value: Any, kind: str) -> bool:
         "array": lambda: isinstance(value, list),
         "string": lambda: isinstance(value, str),
         "integer": lambda: type(value) is int,
-        "number": lambda: type(value) in (int, float),
+        "number": lambda: _finite_number(value),
         "boolean": lambda: type(value) is bool,
         "null": lambda: value is None,
     }[kind]()
@@ -239,6 +266,19 @@ def _schema_errors(value: Any, schema: dict, path: str = "$") -> list[str]:
     if not _matches_type(value, kind):
         return [f"{path}: expected {kind}"]
     errors: list[str] = []
+    if "enum" in schema and not any(_json_equal(value, item) for item in schema["enum"]):
+        errors.append(f"{path}: not in enum")
+    if kind in ("integer", "number"):
+        if "minimum" in schema and value < schema["minimum"]:
+            errors.append(f"{path}: below minimum")
+        if "maximum" in schema and value > schema["maximum"]:
+            errors.append(f"{path}: above maximum")
+    if kind in ("string", "array"):
+        lower, upper = ("minLength", "maxLength") if kind == "string" else ("minItems", "maxItems")
+        if lower in schema and len(value) < schema[lower]:
+            errors.append(f"{path}: below {lower}")
+        if upper in schema and len(value) > schema[upper]:
+            errors.append(f"{path}: above {upper}")
     if kind == "object":
         props = schema.get("properties", {})
         for key in schema.get("required", []):
